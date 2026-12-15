@@ -1,4 +1,6 @@
-# TRON2 密封条 R1 双卡训练
+# shared-code
+
+## TRON2 密封条 R1 双卡训练
 
 双方固定到此仓库同一提交。按 2026-12-16 团队简版，语言主干 LoRA rank/alpha 16，动作专家全调，视觉编码器、连接层、动作与时间投影全调。三组各训练一个联合策略，均从同一 π0.5 base 独立初始化。首轮 seed 42，复核时可加 `--seed 7`。
 
@@ -8,7 +10,7 @@
 |`train_B.sh`|合作方 A 完成 10k 并存档后|A 加两手位姿 30 维|50×16|
 |`train_C.sh`|我方 2×A100 与 A 同期|A 加 14 轴负载 30 维|50×16|
 
-## 环境与数据
+### 环境与数据
 
 在 Linux 单机安装 Git、uv 和 CUDA 12 兼容的 NVIDIA 驱动。每台机器在本项目根目录执行。安装脚本检出 limxdynamics/tron2_openpi 的 `3c2cfa2a20287bebed1278ceb5ec7f4f9e463f8f`，用其 uv.lock 和 Python 3.11。首次分词需访问 OpenPI tokenizer 资源，离线机器可预置 `$OPENPI_DATA_HOME/big_vision/paligemma_tokenizer.model`。
 
@@ -30,16 +32,16 @@ for f in *.tar; do tar -xf "$f" -C /data/seal1215; done
 
 父目录下应有 seal1215_train_lerobotv2_1 和 seal1215_val_lerobotv2_1。CSV 原件 SHA256 为 `731e2964982fe3dfdaccb9a9fadb1d5390ea7eb3b60e10325d90c03387ba2529`。读取时兼容首列“那个split”和“split”，锁定规范化后的清单内容和行序。两端仍需用相同字节的文件。无需旧 YAML 或补丁。
 
-## 先核对，再训练
+### 先核对，再训练
 
 回到项目根目录，双方先运行 inspect。check 按各自负责的组运行。它检查训练、验证窗口和四类 P2 文本，抽查验证三路视频，只用训练起点计算统计量，导出首批及文件指纹。每次启动都重新校验，读取全部训练视频文件计算 SHA256 需要时间。
 
 ```bash
 ./run.sh inspect
-# 合作方
+## 合作方
 ./run.sh check A
 ./run.sh check B
-# 我方
+## 我方
 ./run.sh check C
 ```
 
@@ -62,7 +64,7 @@ python3 compare.py runs/E-A-42 runs/E-B-42 runs/E-C-42
 - 输出位于 `$R1_RUNS/E-C-42/` 等目录。交接训练记录、版本、归一化和 `checkpoints/10000/`。该目录含 params、train_state 及 assets。B 只读取自己的断点。若显存不足，双方先统一分片或累积方案再更改脚本。
 - 日志和首批文件含原始数值、文件指纹或路径。请勿把它们、数据或权重推到代码仓库。
 
-## 复现口径
+### 复现口径
 
 按清单顺序展开 [start,stop_exclusive)，PCG64(seed + epoch) 全排列，跨轮补齐全局 32，每卡 16。无额外 FULL 权重。使用原 timestamp 在三路视频按半帧容差取 RGB，等比缩放补边至 224。训练使用固定上游默认增强，顶视随机裁剪和旋转，三路颜色扰动。逐样本取原任务英文并在补维前编码状态，256 token 上限，溢出即报错。
 
@@ -70,7 +72,7 @@ C 从 30 Hz 原始 effort 的前 14 轴取 [t−4,t] 均值。训练起点按清
 
 本仓库提供训练与输入核验。check 不执行模型验证推理。正式评测另依联合协议，复用本组统计量，关闭增强，固定验证清单顺序、d=0、相同推理噪声和十步采样，仅比较反归一化后的前 16 维。负载有效位、突变和跨录制配对仍需结合原始记录复核。
 
-## CPU 自测
+### CPU 自测
 
 ```bash
 export PYTHONPATH="$PWD/openpi-base/src:$PWD/openpi-base:$PWD/openpi-base/packages/openpi-client/src"
