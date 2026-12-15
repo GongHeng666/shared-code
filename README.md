@@ -10,14 +10,38 @@
 |`train_B.sh`|合作方 A 完成 10k 并存档后|A 加两手位姿 30 维|50×16|
 |`train_C.sh`|我方 2×A100 与 A 同期|A 加 14 轴负载 30 维|50×16|
 
+### 第一次使用
+
+准备 Linux 双卡服务器、Git、uv、同一份 π0.5 JAX base 权重和 12-15 数据包。仓库只发布训练代码，数据、窗口 CSV、权重由双方另行共享。已有解压数据可以跳过后面的解压步骤。
+
+```bash
+git clone https://github.com/GongHeng666/shared-code.git
+cd shared-code
+./setup.sh
+# 按下面的路径表修改自动生成的 .env
+nano .env
+./doctor.sh
+```
+
+|.env 变量|默认示例|用途|
+|---|---|---|
+|HF_LEROBOT_HOME|/data/seal1215|含 train 和 val 两个目录的父目录|
+|R1_WINDOWS|/data/seal1215/00_R1_windows.csv|共用窗口清单|
+|R1_BASE|/models/pi05_base/params|应直接包含 _METADATA|
+|R1_RUNS|$PWD/runs|存放每组独立的日志和断点|
+|CUDA_VISIBLE_DEVICES|0,1|按分配的空闲卡号修改|
+
+doctor 会检查路径、两张 GPU、分词长度和模型参数。安装不会覆盖已有 .env。两端用 `git rev-parse HEAD` 核对版本。每次只执行下表中的一个命令，通过本阶段检查后再进入下一列。
+
+|机器与顺序|数据预检|冒烟|排错|正式对比|
+|---|---|---|---|---|
+|合作方第一轮|`./run.sh check A`|`./train_A.sh --to 100`|`./train_A.sh --to 2000`|`./train_A.sh --to 10000`|
+|合作方 A 存档后|`./run.sh check B`|`./train_B.sh --to 100`|`./train_B.sh --to 2000`|`./train_B.sh --to 10000`|
+|我方与 A 同期|`./run.sh check C`|`./train_C.sh --to 100`|`./train_C.sh --to 2000`|`./train_C.sh --to 10000`|
+
 ### 环境与数据
 
 在 Linux 单机安装 Git、uv 和 CUDA 12 兼容的 NVIDIA 驱动。每台机器在本项目根目录执行。安装脚本检出 limxdynamics/tron2_openpi 的 `3c2cfa2a20287bebed1278ceb5ec7f4f9e463f8f`，用其 uv.lock 和 Python 3.11。首次分词需访问 OpenPI tokenizer 资源，离线机器可预置 `$OPENPI_DATA_HOME/big_vision/paligemma_tokenizer.model`。
-
-```bash
-./setup.sh
-cp env.example .env
-```
 
 编辑本机 .env 指向数据集父目录、双方共用的原始 CSV、π0.5 JAX 权重的 params 目录和输出位置。当前开发机已有独立 .env，复用现有 Python 环境。正式复现优先双方都执行 setup.sh 并使用默认解释器。仅信任自己创建的 .env，启动脚本会用 Bash 加载它。
 
@@ -38,10 +62,10 @@ for f in *.tar; do tar -xf "$f" -C /data/seal1215; done
 
 ```bash
 ./run.sh inspect
-## 合作方
+# 合作方
 ./run.sh check A
 ./run.sh check B
-## 我方
+# 我方
 ./run.sh check C
 ```
 
