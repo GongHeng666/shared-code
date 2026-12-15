@@ -1,0 +1,12 @@
+/openpi-base/
+/runs/
+/.env
+__pycache__/
+*.log
+*.csv
+*.json*
+*.model
+*.npy
+*.parquet
+*.mp4
+*.txt
