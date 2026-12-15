@@ -32,6 +32,33 @@ def episode():
 
 
 class Tests(unittest.TestCase):
+    def test_stages(self):
+        for start, stop in [
+            (0, 100),
+            (100, 2000),
+            (2000, 30000),
+            (10000, 20000),
+            (20000, 30000),
+            (28000, 30000),
+        ]:
+            r1.validate_stage(start, stop)
+        for start, stop in [(0, 30000), (100, 30000), (2000, 25000), (30000, 30000)]:
+            with self.assertRaises(ValueError):
+                r1.validate_stage(start, stop)
+        configs = [r1.config(group, 42, ".", "runs", 30000) for group in "ABC"]
+        for cfg in configs:
+            self.assertEqual(cfg.num_train_steps, 30000)
+            self.assertEqual(cfg.lr_schedule.decay_steps, 30000)
+            self.assertEqual(cfg.batch_size, 32)
+            self.assertEqual(cfg.model, configs[0].model)
+            self.assertEqual(cfg.optimizer, configs[0].optimizer)
+            self.assertEqual(cfg.lr_schedule, configs[0].lr_schedule)
+            schedule = cfg.lr_schedule.create()
+            self.assertAlmostEqual(float(schedule(1000)), 2.5e-5, places=10)
+            self.assertAlmostEqual(float(schedule(30000)), 2.5e-6, places=10)
+        current = {"code": {"r1.py": "new"}, "seed": 42}
+        self.assertFalse(r1.compatible_identity(dict(current, seed=7), current))
+
     def test_windows(self):
         ep = episode()
         rows = [
@@ -47,12 +74,12 @@ class Tests(unittest.TestCase):
 
     def test_resume(self):
         n = 262616
-        full = samples.sequence(n, 42, 0, 320000)
+        full = samples.sequence(n, 42, 0, 30000 * 32)
         self.assertEqual(len(set(full[:n])), n)
         np.testing.assert_array_equal(
             full[n : n + 5], np.random.default_rng(43).permutation(n)[:5]
         )
-        for step in [100, 2000, 8206]:
+        for step in [100, 2000, 8206, 10000, 20000, 29999]:
             offset = step * 32
             np.testing.assert_array_equal(
                 samples.sequence(n, 42, offset, 32), full[offset : offset + 32]

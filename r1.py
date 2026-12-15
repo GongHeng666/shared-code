@@ -13,6 +13,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
+import base_assets
 import flax.nnx as nnx
 from flax.traverse_util import flatten_dict
 import jax
@@ -38,6 +39,19 @@ from samples import (
     sequence,
     state,
 )
+
+
+TARGETS = (100, 2000, 10000, 20000, 30000)
+
+
+def validate_stage(start, stop):
+    check(
+        stop in TARGETS
+        and start < stop
+        and (start >= 2000 or stop <= 2000)
+        and (start >= 100 or stop == 100),
+        f"checkpoint={start}, target={stop}. Follow --to 100 -> --to 2000 -> --to 30000",
+    )
 
 
 def config(group, seed, base, output, steps):
@@ -218,12 +232,7 @@ def optimize(cfg, ds, group, stats, tok, folder):
     try:
         start = manager.latest_step() or 0
         stop = cfg.num_train_steps
-        check(
-            start < stop
-            and (start >= 2000 or stop <= 2000)
-            and (start >= 100 or stop == 100),
-            f"checkpoint={start}, target={stop}. Follow 100 -> 2000 -> 10000",
-        )
+        validate_stage(start, stop)
         current, layout = train.init_train_state(cfg, init_key, mesh, resume=resume)
         if resume:
             current = checkpoints.restore_state(manager, current, loader)
@@ -309,6 +318,19 @@ def optimize(cfg, ds, group, stats, tok, folder):
         manager.close()
 
 
+def compatible_identity(previous, current):
+    # Release 835fdde used the same optimizer and 30k schedule, with a 10k CLI cap.
+    legacy = {
+        "r1.py": "98e9b4ae5db5ef1ce2bc8c01b887bc3ae65f282ad863c253ff238e575367a93f",
+        "samples.py": "0580b829d2be9457fc0bb2781d129160292de44503fcba075981aaca045a5969",
+        "run.sh": "d2e91ffaf953d73ecccdcea04cd777dc9e954122e11fba534185f6e1ef42e7cc",
+    }
+    return previous == current or (
+        previous.get("code") == legacy
+        and dict(previous, code=current["code"]) == current
+    )
+
+
 def revision(root):
     return subprocess.check_output(
         ["git", "-C", root, "rev-parse", "HEAD"], text=True
@@ -320,7 +342,7 @@ def main():
     parser.add_argument("mode", choices=["inspect", "check", "train"])
     parser.add_argument("group", choices=list("ABC"), nargs="?")
     parser.add_argument("--seed", type=int, choices=[42, 7], default=42)
-    parser.add_argument("--to", type=int, choices=[100, 2000, 10000], default=100)
+    parser.add_argument("--to", type=int, choices=TARGETS, default=30000)
     args = parser.parse_args()
     if not args.group and args.mode != "inspect":
         parser.error("select A/B/C")
@@ -328,7 +350,8 @@ def main():
     windows = Path(os.getenv("R1_WINDOWS", "../00_R1_windows.csv"))
     rows = manifest(windows)
     output = Path(os.getenv("R1_RUNS", "runs")).resolve()
-    base = Path(os.getenv("R1_BASE", "../tron2_models/base/pi05_base/params")).resolve()
+    base, token_path = base_assets.paths()
+    base_assets.verify(token_path, base_assets.LOCK["tokenizer"])
     cfg = config(group, args.seed, base, output, args.to)
     n = counts(cfg)
     tok = PaligemmaTokenizer(257)
@@ -347,7 +370,7 @@ def main():
     )
     if args.mode == "inspect":
         return
-    check(base.is_dir() and any(base.iterdir()), f"missing base params: {base}")
+    base_hashes = base_assets.prepare()
     root = Path(os.environ["HF_LEROBOT_HOME"])
     ds = Dataset(root, windows, "train")
     if args.mode == "check":
@@ -363,7 +386,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stats = fit(ds, group)
         first = audit(ds, group, args.seed, stats, tok)
-        print("Checking base weights and dataset SHA256")
+        print("Checking dataset SHA256")
         identity = dict(
             name=cfg.name,
             seed=args.seed,
@@ -386,28 +409,37 @@ def main():
                 for ep in ds.episodes.values()
                 for p in ep["videos"].values()
             },
-            base={
-                str(p.relative_to(base)): digest(p)
-                for p in base.rglob("*")
-                if p.is_file()
-            },
+            base=base_hashes,
             tokenizer=hashlib.sha256(
                 tok._tokenizer.serialized_model_proto()
             ).hexdigest(),
             upstream=revision("openpi-base"),
             lock=digest("openpi-base/uv.lock"),
             code={
-                p.name: digest(p) for p in map(Path, ["r1.py", "samples.py", "run.sh"])
+                p.name: digest(p)
+                for p in map(
+                    Path,
+                    ["r1.py", "samples.py", "run.sh", "base_assets.py", "base.lock"],
+                )
             },
             norm=hashlib.sha256(normalize.serialize_json(stats).encode()).hexdigest(),
         )
         for filename, value in [("identity.json", identity), ("first32.json", first)]:
             path = folder / filename
             if path.exists():
-                check(
-                    json.loads(path.read_text()) == value,
-                    f"{filename} changed. Check data and code before resuming.",
-                )
+                previous = json.loads(path.read_text())
+                if (
+                    filename == "identity.json"
+                    and previous != value
+                    and compatible_identity(previous, value)
+                ):
+                    write(folder / "identity-835fdde.json", previous)
+                    write(path, value)
+                else:
+                    check(
+                        previous == value,
+                        f"{filename} changed. Check data and code before resuming.",
+                    )
             else:
                 write(path, value)
         normalize.save(folder, stats)

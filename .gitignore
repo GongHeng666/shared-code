@@ -10,3 +10,4 @@ __pycache__/
 *.parquet
 *.mp4
 *.txt
+/.models/
