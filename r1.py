@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import functools
 import hashlib
 import json
@@ -179,8 +179,14 @@ def batch(ds, group, idx, stats, tok, pool):
     return obs, data["actions"].astype(np.float32)
 
 
+def schedule(ds, seed, size):
+    if hasattr(ds, "order"):
+        return ds.order(seed, size)
+    return sequence(len(ds.index), seed, 0, size)
+
+
 def audit(ds, group, seed, stats, tok):
-    idx = sequence(len(ds.index), seed, 0, 32)
+    idx = schedule(ds, seed, 32)
     raw = ds.numeric(group, idx)
     i, t, _ = ds.index[idx[0]]
     ep = ds.episodes[i]
@@ -201,7 +207,7 @@ def audit(ds, group, seed, stats, tok):
     return dict(
         split=ds.split,
         rows=ds.index[idx].tolist(),
-        prompts=PROMPTS,
+        prompts=[ds.prompts[k] for k in range(len(ds.prompts))],
         rgb_sha256={
             k: hashlib.sha256(v).hexdigest() for k, v in ds.images(idx[0]).items()
         },
@@ -243,7 +249,8 @@ def optimize(cfg, ds, group, stats, tok, folder):
             out_shardings=(layout, rep),
             donate_argnums=(1,),
         )
-        order = sequence(len(ds.index), cfg.seed, 0, stop * 32).reshape(-1, 32)
+        order = schedule(ds, cfg.seed, stop * 32).reshape(-1, 32)
+        tasks = getattr(ds, "tasks", TASKS)
         before = hashes(current.params) if start == 0 else None
         metrics = []
         lengths = Counter()
@@ -267,7 +274,7 @@ def optimize(cfg, ds, group, stats, tok, folder):
                     inputs[0].tokenized_prompt_mask.sum(1),
                     strict=True,
                 ):
-                    lengths[TASKS[task]] = max(lengths[TASKS[task]], int(n))
+                    lengths[tasks[task]] = max(lengths[tasks[task]], int(n))
                 with sharding.set_mesh(mesh):
                     current, info = update(
                         train_key, current, jax.device_put(inputs, data)
@@ -299,7 +306,7 @@ def optimize(cfg, ds, group, stats, tok, folder):
                         step=done,
                         samples_per_second=3200 / (time.monotonic() - clock),
                         task_counts=np.bincount(
-                            ds.index[order[:done].ravel(), 2], minlength=4
+                            ds.index[order[:done].ravel(), 2], minlength=len(tasks)
                         ).tolist(),
                         max_tokens_last100=dict(lengths),
                         truncated=0,
@@ -325,8 +332,18 @@ def compatible_identity(previous, current):
         "samples.py": "0580b829d2be9457fc0bb2781d129160292de44503fcba075981aaca045a5969",
         "run.sh": "d2e91ffaf953d73ecccdcea04cd777dc9e954122e11fba534185f6e1ef42e7cc",
     }
+    prior = dict(
+        legacy,
+        **{
+            "r1.py": "52ee5e2db5b10307201c7bead256aaa8577a426a97fa553b20b2f1f6d4738599",
+            "base_assets.py": "3a590c7492302a74e2cd14fba4f363f9975728d2af6b33bf04179bd76a5e3dbb",
+            "base.lock": "24e18bf539b744e7f3493ca1d343e6e284d7114211ffb54a7245bef6808efdb4",
+        },
+    )
     return previous == current or (
-        previous.get("code") == legacy
+        current.get("name", "").startswith("E-")
+        and previous.get("code") in (legacy, prior)
+        and dict(current["code"], **{"r1.py": prior["r1.py"]}) == prior
         and dict(previous, code=current["code"]) == current
     )
 
@@ -343,6 +360,7 @@ def main():
     parser.add_argument("group", choices=list("ABC"), nargs="?")
     parser.add_argument("--seed", type=int, choices=[42, 7], default=42)
     parser.add_argument("--to", type=int, choices=TARGETS, default=30000)
+    parser.add_argument("--r2", action="store_true")
     args = parser.parse_args()
     if not args.group and args.mode != "inspect":
         parser.error("select A/B/C")
@@ -353,16 +371,29 @@ def main():
     base, token_path = base_assets.paths()
     base_assets.verify(token_path, base_assets.LOCK["tokenizer"])
     cfg = config(group, args.seed, base, output, args.to)
+    dataset, prompts = Dataset, PROMPTS
+    files = ["r1.py", "samples.py", "run.sh", "base_assets.py", "base.lock"]
+    if args.r2:
+        import samples_r2
+
+        dataset, prompts = samples_r2.Dataset, samples_r2.PROMPTS
+        cfg = replace(cfg, name=f"R2-{group}-{args.seed}")
+        files.extend(["samples_r2.py", "r2.toml", "r2_windows.tsv"])
+        print(
+            cfg.name,
+            "sampling %",
+            dict(zip(samples_r2.TASKS, samples_r2.WEIGHTS, strict=True)),
+        )
     n = counts(cfg)
     tok = PaligemmaTokenizer(257)
     stress = {
-        dim: [int(tokenize(tok, p, np.ones(dim))[1].sum()) for p in PROMPTS]
+        dim: [int(tokenize(tok, p, np.ones(dim))[1].sum()) for p in prompts]
         for dim in (16, 30, 32)
     }
     print(
         dict(
             windows=len(rows),
-            counts=COUNTS,
+            counts=COUNTS if not args.r2 else "R2: run check for verified counts",
             trainable=n,
             total=sum(n.values()),
             stress=stress,
@@ -372,11 +403,11 @@ def main():
         return
     base_hashes = base_assets.prepare()
     root = Path(os.environ["HF_LEROBOT_HOME"])
-    ds = Dataset(root, windows, "train")
+    ds = dataset(root, windows, "train")
     if args.mode == "check":
-        val = Dataset(root, windows, "val")
+        val = dataset(root, windows, "val")
         print("val", val.counts)
-        for task in range(4):
+        for task in range(len(prompts)):
             val.images(np.flatnonzero(val.index[:, 2] == task)[0])
     folder = output / cfg.name
     folder.mkdir(parents=True, exist_ok=True)
@@ -415,13 +446,7 @@ def main():
             ).hexdigest(),
             upstream=revision("openpi-base"),
             lock=digest("openpi-base/uv.lock"),
-            code={
-                p.name: digest(p)
-                for p in map(
-                    Path,
-                    ["r1.py", "samples.py", "run.sh", "base_assets.py", "base.lock"],
-                )
-            },
+            code={p: digest(p) for p in files},
             norm=hashlib.sha256(normalize.serialize_json(stats).encode()).hexdigest(),
         )
         for filename, value in [("identity.json", identity), ("first32.json", first)]:
@@ -433,7 +458,10 @@ def main():
                     and previous != value
                     and compatible_identity(previous, value)
                 ):
-                    write(folder / "identity-835fdde.json", previous)
+                    version = (
+                        "28c25ac" if "base.lock" in previous["code"] else "835fdde"
+                    )
+                    write(folder / f"identity-{version}.json", previous)
                     write(path, value)
                 else:
                     check(

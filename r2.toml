@@ -1,0 +1,13 @@
+# Order defines P3 task IDs. Quotas count training samples, not recordings.
+tasks = ["S1", "S2.1", "S2.2", "S2.3", "S3.1", "S3.2", "S3.3", "FULL"]
+percent = [10, 20, 12, 13, 10, 15, 8, 12]
+prompts = [
+  "Pick up the black seal with both hands and bring its left end above the groove.",
+  "Hold the left end, align the right side of the seal and lower it into the groove.",
+  "Keep the left gripper closed and open the right gripper to release the seal.",
+  "Press the right side of the seal firmly into the groove.",
+  "Keep the right side pressed and open the left gripper to release the seal.",
+  "Press the left side of the seal firmly into the groove.",
+  "Withdraw both hands from the window frame.",
+  "Pick up the black seal with both hands and bring its left end above the groove. Hold the left end, align the right side into the groove, release the right gripper and press the right side down. Keep the right side pressed, release the left gripper, press the left side down, then withdraw both hands.",
+]
