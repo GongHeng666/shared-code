@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Small foreground wrapper for the bundled BaiduPCS-Go."""
+import argparse
+import codecs
+import getpass
+import json
+import os
+from pathlib import Path
+import posixpath
+import re
+import signal
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = Path(__file__).resolve().parent
+CLIENT = ROOT / "vendor" / "BaiduPCS-Go"
+PRIVATE = ROOT / ".private"
+
+
+def environment():
+    PRIVATE.mkdir(mode=0o700, exist_ok=True)
+    PRIVATE.chmod(0o700)
+    for path in PRIVATE.rglob("*"):
+        if not path.is_symlink():
+            path.chmod(0o700 if path.is_dir() else 0o600)
+    env = os.environ.copy()
+    env["BAIDUPCS_GO_CONFIG_DIR"] = str(PRIVATE)
+    bypass = [env.get("NO_PROXY", ""), env.get("no_proxy", ""),
+              "baidu.com,.baidu.com,baidubce.com,.baidubce.com"]
+    env["NO_PROXY"] = env["no_proxy"] = ",".join(x for x in bypass if x)
+    return env
+
+
+def stop(process):
+    if process.poll() is None:
+        process.send_signal(signal.SIGINT)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def list_remote(directory):
+    """Read the pinned client's four-column ls table without exposing cookies."""
+    process = subprocess.Popen([str(CLIENT), "ls", directory], env=environment(),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        output = process.communicate(timeout=30)[0].decode("utf-8", errors="replace")
+    except subprocess.TimeoutExpired:
+        stop(process)
+        raise ValueError("网盘目录查询超时，请检查网络和代理连接。") from None
+    except BaseException:
+        stop(process)
+        raise
+    finally:
+        process.stdout.close()
+        environment()
+    if re.search(r"代码\s*[:：]\s*-6\b|消息\s*[:：]\s*请重新登录|^\s*(?:尚未登录|未登录)", output, re.M):
+        raise ValueError("网盘目录接口返回 -6，尚不能据此认定 Cookie 已失效。请运行 tools baidupcs diagnose，对比原生客户端与 HTTPS 直连结果；无需反复重登。")
+    if process.returncode or "当前目录:" not in output:
+        message = next((line.strip() for line in output.splitlines() if line.strip()), "客户端没有返回目录列表")
+        message = re.sub(r"https?://\S+", "[链接已隐藏]", message)
+        message = re.sub(r"(?i)(BDUSS|STOKEN|PTOKEN|Cookie|access_token|Authorization)(\s*[:=]\s*)[^\s,;]+", r"\1\2[已隐藏]", message)
+        raise ValueError("网盘目录查询失败：" + message[:400])
+    pattern = re.compile(r"^\s*\d+\s+(.*?)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(.+?)\s*$", re.M)
+    entries = []
+    for size, name in pattern.findall(output):
+        is_dir = name.endswith("/")
+        name = name.rstrip("/") if is_dir else name
+        entries.append({"name": name, "path": posixpath.join(directory, name),
+                        "is_dir": is_dir, "size": size.strip()})
+    counts = re.search(r"文件总数:\s*(\d+),\s*目录总数:\s*(\d+)", output)
+    if counts is None or sum(map(int, counts.groups())) != len(entries):
+        raise ValueError("无法完整解析网盘目录列表；请检查客户端版本或文件名是否含换行。")
+    return sorted(entries, key=lambda entry: (not entry["is_dir"], entry["name"].casefold()))
+
+
+def diagnose():
+    """Compare two read-only requests; print status only, never credentials."""
+    config = json.loads((PRIVATE / "pcs_config.json").read_text(encoding="utf-8"))
+    user = next((u for u in config.get("baidu_user_list", [])
+                 if u.get("uid") == config.get("baidu_active_uid")), None)
+    if not user:
+        print("未找到活动登录账号，请先执行 tools baidupcs login。")
+        return 1
+    cookie = user.get("cookies") or "; ".join(
+        name + "=" + user[field] for name, field in (("BDUSS", "bduss"), ("STOKEN", "stoken")) if user.get(field))
+    cookie = re.sub(r"^Cookie:\s*", "", cookie.strip(), flags=re.I)
+    print("诊断仅查询目录，不下载文件；不显示 Cookie、账号或文件名。")
+    print("完整 Cookie 已保存：" + ("是" if user.get("cookies") else "否"))
+    print("BDUSS 字段存在：" + ("是" if re.search(r"(?:^|;\s*)BDUSS=[^;\s]+", cookie) else "否"))
+    print("STOKEN 字段存在：" + ("是" if re.search(r"(?:^|;\s*)STOKEN=[^;\s]+", cookie) else "否"))
+    print("客户端自定义代理：" + ("已配置" if config.get("proxy") else "未配置"))
+    native_ok = False
+    try:
+        print(f"原生客户端目录：成功（{len(list_remote('/'))} 项）")
+        native_ok = True
+    except (OSError, ValueError) as exc:
+        print("原生客户端目录：失败（" + ("-6" if "-6" in str(exc) else "请求或列表解析错误") + "）")
+    if not cookie:
+        print("未保存可用登录字段，请先登录。")
+        return 1
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None  # Do not forward login headers to a redirect target.
+
+    query = urllib.parse.urlencode(dict(dir="/", num="1", page="1", order="name", desc="0", clienttype="0"))
+    request = urllib.request.Request("https://pan.baidu.com/api/list?" + query, headers={
+        "Cookie": cookie, "User-Agent": config.get("pan_ua") or "Mozilla/5.0",
+        "Referer": "https://pan.baidu.com/disk/main"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=15) as response:
+            data = json.load(response)
+        errno = data.get("errno")
+        print(f"HTTPS 直连目录：errno={errno}")
+    except urllib.error.HTTPError as exc:
+        print(f"HTTPS 直连目录：HTTP {exc.code}")
+        errno = None
+    except (OSError, ValueError) as exc:
+        print(f"HTTPS 直连目录：请求失败（{type(exc).__name__}）")
+        errno = None
+    if errno == 0 and not native_ok:
+        try:
+            list_remote("/")
+            native_ok = True
+            print("原生客户端复查：成功；此前可能为暂时性拒绝。")
+        except (OSError, ValueError):
+            print("网页接口接受当前身份，但原生客户端仍失败；请保留登录态并反馈这份诊断结果。")
+    if native_ok and errno == 0:
+        print("目录访问正常，可重新进入下载菜单；此诊断未验证大文件下载速度。")
+        return 0
+    if errno == -6:
+        print("HTTPS 目录也拒绝当前身份。请从浏览器成功的 api/list 请求复制完整 Cookie 后登录，而非其他百度站点的 Cookie。")
+    elif errno is None:
+        print("HTTPS 直连未完成，请检查这台机器到百度网盘的网络；不能仅据此判断凭据失效。")
+    return 1
+
+
+def run_client(args, *, login=False):
+    process = subprocess.Popen([str(CLIENT), *args], env=environment(),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    failed = False
+    queued = False
+    tail = ""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    captured = bytearray()
+    try:
+        while chunk := process.stdout.read1(8192):
+            if login:
+                captured.extend(chunk)
+                continue
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            tail = (tail + decoder.decode(chunk))[-32768:]
+            queued |= "加入下载队列:" in tail
+            failed |= any(message in tail for message in (
+                "以下文件下载失败", "以下文件上传失败", "未登录", "尚未登录",
+                "获取文件列表错误", "获取文件信息错误"))
+        code = process.wait()
+    except BaseException:
+        stop(process)
+        raise
+    finally:
+        process.stdout.close()
+        environment()  # Restrict any newly created credential/cache files too.
+    if login:
+        return 0 if code == 0 and "百度帐号登录成功:" in captured.decode("utf-8", errors="replace") else 1
+    if args[0] == "download" and not queued:
+        print("未生成下载任务：请检查网盘路径和登录状态，可从数字菜单浏览目录后再选择。", file=sys.stderr)
+        failed = True
+    return code if code > 0 else (128 - code if code < 0 else int(failed))
+
+
+def collect_login():
+    from ui import choose
+
+    if not sys.stdin.isatty():
+        raise ValueError("请在交互终端执行 login，凭据使用隐藏输入。")
+    print("浏览器登录 pan.baidu.com，F12 → Application → Cookies。")
+    print("也可在 Network 的 Request Headers 中复制完整 Cookie；不要复制 Set-Cookie。")
+    mode = choose("登录方式", {"1": "完整 Cookie（推荐）", "2": "BDUSS/STOKEN"}, "1")
+    if mode == "1":
+        while True:
+            cookie = getpass.getpass("完整 Cookie（隐藏输入）：").strip()
+            cookie = re.sub(r"^Cookie:\s*", "", cookie, flags=re.I)
+            if re.search(r"(?:^|;\s*)BDUSS=[^;\s]+", cookie):
+                return ["login", "--cookies=" + cookie.rstrip(";") + ";"]
+            print("完整 Cookie 必须包含非空 BDUSS= 字段，请重新输入。")
+    values = []
+    for name in ("BDUSS", "STOKEN"):
+        while True:
+            optional = "，可回车跳过" if name == "STOKEN" else ""
+            value = getpass.getpass(f"{name} 的 Value（隐藏输入{optional}）：").strip()
+            if (value or name == "STOKEN") and not re.search(r"[;\s]|^(?:BDUSS|STOKEN)=", value):
+                values.append(value)
+                break
+            print("只输入字段的 Value，不带名称、空格或分号；BDUSS 不能为空。")
+    return ["login", "--bduss=" + values[0]] + (["--stoken=" + values[1]] if values[1] else [])
+
+
+def submit_login(args):
+    result = run_client(args, login=True)
+    if result:
+        print("登录失败，请检查 Cookie 是否完整、有效后重试；凭据未写入日志。")
+        return result
+    try:
+        list_remote("/")
+    except (OSError, ValueError) as exc:
+        print(f"登录信息已保存，但网盘目录仍不可访问：{exc}")
+        return 1
+    print("登录成功，网盘目录可访问，后续操作将复用登录态。")
+    return 0
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="tools baidupcs", description="百度网盘上传和下载；无参数进入数字菜单，逐项输入参数。")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("login", help="隐藏输入 Cookie 或 BDUSS/STOKEN 登录")
+    commands.add_parser("diagnose", help="对比目录接口和客户端状态，不显示凭据")
+    for name, help_text in (("upload", "上传本地文件或目录"), ("download", "下载自己网盘内的文件或目录")):
+        cmd = commands.add_parser(name, help=help_text)
+        cmd.add_argument("source", metavar="本地路径" if name == "upload" else "网盘路径")
+        cmd.add_argument("destination", metavar="网盘目标目录" if name == "upload" else "本地目标目录")
+        cmd.add_argument("--overwrite", action="store_true", help="覆盖同名文件；默认跳过")
+        if name == "download":
+            cmd.add_argument("--mode", choices=("locate", "pcs", "stream"), default="locate",
+                             help="客户端下载模式（默认 locate）")
+    return cli
+
+
+def dispatch(argv):
+    args = parser().parse_args(argv)
+    if not CLIENT.is_file() or not os.access(CLIENT, os.X_OK):
+        raise ValueError("缺少可执行客户端 vendor/BaiduPCS-Go。")
+    if args.command == "diagnose":
+        return diagnose()
+    if args.command == "login":
+        return submit_login(collect_login())
+    remote = args.destination if args.command == "upload" else args.source
+    if not remote.startswith("/"):
+        raise ValueError("网盘路径必须从 / 开始；目标参数始终表示目录。")
+    local = Path(args.source if args.command == "upload" else args.destination).expanduser().absolute()
+    if args.command == "upload":
+        if not local.exists():
+            raise ValueError(f"本地来源不存在：{local}")
+        # The upload endpoint also creates missing parent directories.
+        command = ["upload", "--norapid", "-p", "4", "-l", "1", "--retry", "3",
+                   "--policy", "overwrite" if args.overwrite else "skip", str(local), remote]
+    else:
+        # All native download modes need file-list access before creating tasks.
+        remote = posixpath.normpath(remote)
+        entries = list_remote(posixpath.dirname(remote.rstrip("/")) or "/")
+        if remote != "/" and not any(entry["path"] == remote for entry in entries):
+            raise ValueError(f"网盘路径不存在：{remote}；请从菜单的目录列表中选择实际文件或目录。")
+        local.mkdir(parents=True, exist_ok=True)
+        command = ["download", "--saveto", str(local), "-p", "4", "-l", "1", "--retry", "3",
+                   "--mode", args.mode]
+        if args.overwrite:
+            command.append("--ow")
+        command.append(remote)
+    return run_client(command)
+
+
+def execute(argv):
+    try:
+        return dispatch(argv)
+    except KeyboardInterrupt:
+        print("\n任务已中断。", file=sys.stderr)
+        return 130
+    except EOFError:
+        print("\n输入已取消。", file=sys.stderr)
+        return 130
+    except (OSError, ValueError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 1
+
+
+def main():
+    os.umask(0o077)
+    if len(sys.argv) > 1:
+        return execute(sys.argv[1:])
+    if not sys.stdin.isatty():
+        parser().print_help()
+        return 0
+    from ui import menu
+
+    return menu(execute, collect_login, submit_login, list_remote)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

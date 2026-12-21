@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.private/
+.env
+.env.*
+*.log
+baidupcs/vendor/BaiduPCS-Go
+baidupcs/vendor/*.zip
+!tools.json
+!baidupcs/defaults.json

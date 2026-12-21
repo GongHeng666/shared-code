@@ -1,0 +1,7 @@
+{
+  "upload_source": ".",
+  "upload_destination": "/Uploads",
+  "download_source": "/",
+  "overwrite": false,
+  "download_mode": "locate"
+}

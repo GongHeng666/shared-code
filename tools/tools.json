@@ -1,0 +1,6 @@
+{
+  "baidupcs": {
+    "description": "百度网盘上传和下载",
+    "entry": "baidupcs/run"
+  }
+}
