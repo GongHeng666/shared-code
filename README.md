@@ -144,9 +144,3 @@ JAX_PLATFORMS=cpu XLA_FLAGS=--xla_force_host_platform_device_count=2 openpi-base
 ```
 
 测试用合成数值、视频、小型优化器断点和完整训练计算图形状检查。GPU 显存、吞吐和真实样本仍以双方实测为准。
-
-
-## 独立命令行工具集
-
-百度网盘登录、上传和下载工具及一键安装说明见 [tools/README.md](tools/README.md)。
-工具只依赖系统 Python 3，独立于本仓库训练代码。
