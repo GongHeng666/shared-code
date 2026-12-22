@@ -2,7 +2,7 @@
 
 ## R4-B Mix · 双腕空间残差与十种指令
 
-[单机 4 / 8 卡 A100 训练、验收与恢复说明](./R4_HANDOFF.md)。入口为 `./r4/run.sh`，全局 batch 24，目标 20000 优化步。请先阅读交接中的数值异常记录，运行 test 和 check。
+[单机 4 / 8 卡 A100 训练、验收与恢复说明](./R4_HANDOFF.md)。[网盘下载清单、校验与解压](./R4_HANDOFF.md#r4-数据要求)。入口为 `./r4/run.sh`，全局 batch 24，目标 20000 优化步。请先阅读交接中的数值异常记录，运行 test 和 check。
 
 ## R2.0 · 12 月 15 日 v2.1 数据分段重训
 
@@ -106,7 +106,7 @@ mkdir -p /data/seal1215
 for f in *.tar; do tar -xf "$f" -C /data/seal1215; done
 ```
 
-父目录下应有 seal1215_train_lerobotv2_1 和 seal1215_val_lerobotv2_1。CSV 原件 SHA256 为 `731e2964982fe3dfdaccb9a9fadb1d5390ea7eb3b60e10325d90c03387ba2529`。读取时兼容首列“那个split”和“split”，锁定规范化后的清单内容和行序。两端仍需用相同字节的文件。无需旧 YAML 或补丁。
+父目录下应有 seal1215_train_lerobotv2_1 和 seal1215_val_lerobotv2_1。旧版 CSV 的 SHA256 为 `731e2964982fe3dfdaccb9a9fadb1d5390ea7eb3b60e10325d90c03387ba2529`。读取时兼容首列“那个split”和“split”，锁定规范化后的清单内容和行序。当前网盘版 SHA256 为 `521b6c8d95b4376c8f7f663f8508f5e9885333efed76f2223a3c92f787d0e10c`。为方便核对文件指纹，同一组实验沿用相同字节的文件。无需旧 YAML 或补丁。
 
 ### 先核对，再训练
 

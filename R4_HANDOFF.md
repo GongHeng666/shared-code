@@ -4,6 +4,59 @@
 
 **当前验证范围**　已在 CPU 虚拟 4 / 8 设备测试分片和梯度归约，已核对真实训练及验证数据的窗口、指令与归一化。尚未在 4 / 8 张 A100 上完成实机验收。此前本地双卡初版在 1200 步后退出，带逐步检查的版本从 100 步恢复后，在第 102 步四次遇到非有限值。输入抽检正常，原因未确定。请先按下方分段流程验证。不要直接接续本地的 101 步断点。
 
+## R4 数据要求
+
+**已用同一版数据跑过 R1 或 R2 的机器可以沿用原数据目录和窗口清单。** 新机器从百度网盘 `/51_world/seal1215_20261215/` 取下列 6 个文件，合计约 9.87 GiB。只需数据和清单，训练代码、六条原子技能的区间和指令随本仓库提供。官方 π0.5 基座和 tokenizer 按第 2 节另行准备。
+
+```text
+seal1215_20261215/
+├── 00_R1_windows.csv
+└── 01_训练集_v2.1/
+    ├── SHA256SUMS.txt
+    ├── seal1215_train_lerobotv2_1.part1of3.tar
+    ├── seal1215_train_lerobotv2_1.part2of3.tar
+    ├── seal1215_train_lerobotv2_1.part3of3.tar
+    └── seal1215_val_lerobotv2_1.tar
+```
+
+三份训练 tar 分别解开到同一父目录，不能拼接。建议在支持硬链接的 Linux 文件系统用 GNU tar 解压。训练包第 3 卷和验证包分别含 6 和 15 个视频硬链接，解压后这些路径也必须存在。下载与解压同时保留时建议预留至少 25 GiB，训练输出另计。以下命令从下载目录执行，目标目录应为空。已部署的服务器可直接核对下表和运行第 1 节的检查。
+
+```bash
+set -e
+cd /data/downloads/seal1215_20261215   # 改成实际下载位置
+dest=/data/seal1215
+mkdir -p "$dest"
+printf '%s  %s\n' '521b6c8d95b4376c8f7f663f8508f5e9885333efed76f2223a3c92f787d0e10c' '00_R1_windows.csv' | sha256sum -c -
+(
+    cd 01_训练集_v2.1
+    printf '%s  %s\n' '1f1f4298d2ff1f4b26fba8d484ba773bb0547dd0d68957ca606f45aa6b525fc7' 'SHA256SUMS.txt' | sha256sum -c -
+    sha256sum -c SHA256SUMS.txt
+    for n in 1 2 3; do
+        tar -xf "seal1215_train_lerobotv2_1.part${n}of3.tar" -C "$dest"
+    done
+    tar -xf seal1215_val_lerobotv2_1.tar -C "$dest"
+)
+cp 00_R1_windows.csv "$dest/"
+```
+
+回到仓库根目录，在 `.env` 中设置以下两项。HF_LEROBOT_HOME 指向解压后的共同父目录。
+
+```bash
+export HF_LEROBOT_HOME=/data/seal1215
+export R1_WINDOWS=/data/seal1215/00_R1_windows.csv
+```
+
+| 子目录 | 来源录制数 | episode / Parquet 数 | 帧数 | 三路 MP4 总数 | R1 合法起点 | R4 混合指令条目 |
+|---|---:|---:|---:|---:|---:|---:|
+| `seal1215_train_lerobotv2_1` | 162 | 202 | 320984 | 606 | 262616 | 367542 |
+| `seal1215_val_lerobotv2_1` | 20 | 25 | 43113 | 75 | 34679 | 49876 |
+
+保留两边的 `meta/`、`data/`、`videos/` 和 `derivation.json`。使用 30 Hz、640×480 的头部、左腕、右腕 RGB 视频及随包处理好的 `action`。不要用原始 VR 命令替换它。虽然策略只输入 16 维关节和夹爪状态，加载器还会校验 `observation.joints.effort`，切分会读取 `observation.state_ee`，请保留完整 Parquet 列与原始帧号。不要自行去重、重划分、抽帧或只取松爪分析的 106 条录制。FULL 副本与同源示教留在同一侧。R4 条目数包含附加的短指令，不代表新增视频。
+
+**CSV 版本说明**　网盘版第一列为 `split`，上面的校验值适用于该版。本地旧版第一列为 `那个split`，SHA-256 为 `731e2964982fe3dfdaccb9a9fadb1d5390ea7eb3b60e10325d90c03387ba2529`。两版仅差表头的两个汉字，975 行记录和顺序一致，仓库 `samples.manifest` 都能验证。已有旧版的机器可保留原件，续训沿用起训时的版本。新机器统一用网盘版。
+
+无需下载旧版 YAML、CV 标注、R3 辅助标签、v3.0 分类包、时序缓存或 R1/R2/R3 训练权重。不要额外制作 S2/S3 或六个原子技能的视频副本。
+
 ## 1. 已有 R1 / R2 环境的服务器
 
 在 shared-code 仓库根目录执行。已有 .env 和数据不必覆盖。
