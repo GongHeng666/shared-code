@@ -6,14 +6,48 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import av
 import numpy as np
 import pyarrow.parquet as pq
 
-from samples import CAMERAS, Dataset, check, digest
-
 HERE = Path(__file__).resolve().parent
-TASKS = ("FULL", "S1", "S2", "S3", "S2.1", "S2.2", "S2.3", "S3.1", "S3.2", "S3.3")
+TASKS = ("FULL", "S1", "S2", "S3")
 H = 50
+
+
+CAMERAS = dict(
+    base_0_rgb="cam_high",
+    left_wrist_0_rgb="cam_left_wrist",
+    right_wrist_0_rgb="cam_right_wrist",
+)
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def digest(path):
+    with Path(path).open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def decode(path, timestamp):
+    with av.open(str(path)) as video:
+        stream = video.streams.video[0]
+        stream.thread_count = 1
+        video.seek(
+            int(timestamp / float(stream.time_base)), stream=stream, backward=True
+        )
+        for frame in video.decode(stream):
+            delta = frame.time - timestamp
+            if abs(delta) < 1 / 60:
+                rgb = frame.to_ndarray(format="rgb24")
+                check(rgb.shape == (480, 640, 3), f"unexpected resolution {path}")
+                return rgb
+            if delta > 0:
+                break
+    raise ValueError(f"missing frame {path} at {timestamp}")
 
 
 def rows(path):
@@ -23,17 +57,13 @@ def rows(path):
 
 def labels():
     prompts = rows(HERE / "prompts_r5.csv")
-    quotas = rows(HERE / "collection_r5.csv")
-    for table in (prompts, quotas):
-        check(
-            [(int(r["task_id"]), r["task"]) for r in table] == list(enumerate(TASKS)),
-            "R5 task order",
-        )
+    check(
+        [(int(r["task_id"]), r["task"]) for r in prompts] == list(enumerate(TASKS)),
+        "R5 task order",
+    )
     texts = [r["prompt"].strip() for r in prompts]
-    check(len(set(texts)) == 10 and all(texts), "R5 prompts")
-    weights = np.array([int(r["train_percent"]) for r in quotas])
-    check(weights.sum() == 100 and weights.min() > 0, "R5 weights")
-    return texts, weights / 100
+    check(len(set(texts)) == 4 and all(texts), "R5 prompts")
+    return texts, np.array([0.4, 0.15, 0.25, 0.2])
 
 
 def starts(intervals, clock, missing):
@@ -50,13 +80,13 @@ def starts(intervals, clock, missing):
     return np.concatenate(parts)
 
 
-class R5Dataset(Dataset):
+class R5Dataset:
     tasks = TASKS
 
-    def __init__(self, root, split, mode, *, selection=None):
+    def __init__(self, root, split, selection):
         self.split = split
-        self.prompts, weights = labels()
-        self.weights = weights if mode == "mix" else np.array([1.0])
+        check(split in ("train", "val"), "test is held out")
+        self.prompts, self.weights = labels()
         self.files = {}
         self.episodes = {}
         self.signatures = set()
@@ -68,35 +98,15 @@ class R5Dataset(Dataset):
             info["codebase_version"] == "v2.1" and info["fps"] == 30,
             "expected LeRobot v2.1 30Hz",
         )
-        sources = [
-            json.loads(s) for s in (meta / "sources.jsonl").read_text().splitlines()
-        ]
-        check(len(sources) == info["total_episodes"] and sources, "source count")
-        external = mode == "stage4"
-        if external:
-            self.weights = np.array([0.40, 0.15, 0.25, 0.20])
-            selected, intervals = selection
-            sources = selected[split]
-        else:
-            intervals = defaultdict(list)
-        for r in [] if external else rows(meta / "segments_r5.csv"):
-            i = int(r["episode_index"])
-            check(0 <= i < len(sources), "unknown episode")
-            s = sources[i]
-            check(
-                r["split"] == split
-                and r["source"] == s["record"]
-                and r["task"] == s["kind"],
-                f"incorrect source, task or split: {r}",
-            )
-            check(
-                r["version"] == "R5" and r["approved"] == "1",
-                "expected approved R5 segments",
-            )
-            intervals[i].append((int(r["start"]), int(r["stop_exclusive"])))
+        selected, intervals = selection
+        check(
+            sum(map(len, selected.values())) == info["total_episodes"] == 94,
+            "source count",
+        )
+        sources = selected[split]
         index = []
         offset = 0
-        for i, s in sources.items() if external else enumerate(sources):
+        for i, s in sources.items():
             record = s["record"]
             check(
                 s["episode_index"] == i
@@ -106,7 +116,6 @@ class R5Dataset(Dataset):
             )
             self.records.add(record)
             task = TASKS.index(s["kind"])
-            check(task < len(self.weights), "full20 accepts FULL only")
             path = root / info["data_path"].format(
                 episode_chunk=i // info["chunks_size"], episode_index=i
             )
@@ -169,15 +178,28 @@ class R5Dataset(Dataset):
             )
             for file in (path, *videos.values()):
                 self.files[str(file.relative_to(root))] = digest(file)
-        for name in (
-            ("info.json", "sources.jsonl")
-            if external
-            else ("info.json", "sources.jsonl", "segments_r5.csv")
-        ):
+        for name in ("info.json", "sources.jsonl"):
             self.files[name] = digest(meta / name)
         check(len(self.signatures) == len(sources), "duplicate state/action sequences")
         self.index = np.concatenate(index)
         self.counts = Counter(TASKS[k] for k in self.index[:, 2])
+
+    def numeric(self, indices):
+        rows = self.index[indices]
+        x = np.empty((len(rows), 16), np.float32)
+        y = np.empty((len(rows), 50, 16), np.float32)
+        for i in np.unique(rows[:, 0]):
+            mask = rows[:, 0] == i
+            t = rows[mask, 1]
+            ep = self.episodes[i]
+            x[mask] = ep["base"][t]
+            y[mask] = ep["action"][t[:, None] + np.arange(50)]
+        return dict(state=x, actions=y)
+
+    def images(self, idx):
+        i, t, _ = self.index[idx]
+        ep = self.episodes[i]
+        return {k: decode(p, ep["time"][t]) for k, p in ep["videos"].items()}
 
     def order(self, seed, size):
         check(self.split == "train", "cannot train on val")
@@ -192,32 +214,13 @@ class R5Dataset(Dataset):
         return out
 
 
-def validate_pair(train, val, mode):
+def validate_pair(train, val):
     check(
         not train.records & val.records and not train.signatures & val.signatures,
         "train/val leakage",
     )
-    actual = [[len(d.pools.get(i, ())) for i in range(10)] for d in (train, val)]
-    if mode == "stage4":
-        check(
-            actual
-            == [[18, 19, 20, 19, 0, 0, 0, 0, 0, 0], [2, 3, 3, 3, 0, 0, 0, 0, 0, 0]],
-            "Stage4 split mismatch",
-        )
-    elif mode == "full20":
-        check(
-            [x[0] for x in actual] == [18, 2] and not any(sum(x[1:]) for x in actual),
-            "expected 18/2 FULL",
-        )
-    else:
-        quotas = rows(HERE / "collection_r5.csv")
-        check(
-            any(
-                all(
-                    int(r[key]) == actual[0][i] + actual[1][i] == 10 * actual[1][i]
-                    for i, r in enumerate(quotas)
-                )
-                for key in ("base_count", "extended_count")
-            ),
-            "mix requires 170 or 180 recordings, 10% held out per task",
-        )
+    actual = [{k: len(v) for k, v in d.pools.items()} for d in (train, val)]
+    check(
+        actual == [dict(enumerate(n)) for n in ((18, 19, 20, 19), (2, 3, 3, 3))],
+        "Stage4 split mismatch",
+    )

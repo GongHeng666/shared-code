@@ -1,0 +1,13 @@
+/.env
+/openpi-base/
+/.models/
+/runs/
+__pycache__/
+*.zip
+*.csv
+!/src/prompts_r5.csv
+*.log
+*.mcap
+*.parquet
+*.mp4
+SHA256SUMS
