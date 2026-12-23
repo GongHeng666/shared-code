@@ -53,7 +53,7 @@ def starts(intervals, clock, missing):
 class R5Dataset(Dataset):
     tasks = TASKS
 
-    def __init__(self, root, split, mode):
+    def __init__(self, root, split, mode, *, selection=None):
         self.split = split
         self.prompts, weights = labels()
         self.weights = weights if mode == "mix" else np.array([1.0])
@@ -72,8 +72,14 @@ class R5Dataset(Dataset):
             json.loads(s) for s in (meta / "sources.jsonl").read_text().splitlines()
         ]
         check(len(sources) == info["total_episodes"] and sources, "source count")
-        intervals = defaultdict(list)
-        for r in rows(meta / "segments_r5.csv"):
+        external = mode == "stage4"
+        if external:
+            self.weights = np.array([0.40, 0.15, 0.25, 0.20])
+            selected, intervals = selection
+            sources = selected[split]
+        else:
+            intervals = defaultdict(list)
+        for r in [] if external else rows(meta / "segments_r5.csv"):
             i = int(r["episode_index"])
             check(0 <= i < len(sources), "unknown episode")
             s = sources[i]
@@ -90,7 +96,7 @@ class R5Dataset(Dataset):
             intervals[i].append((int(r["start"]), int(r["stop_exclusive"])))
         index = []
         offset = 0
-        for i, s in enumerate(sources):
+        for i, s in sources.items() if external else enumerate(sources):
             record = s["record"]
             check(
                 s["episode_index"] == i
@@ -163,7 +169,11 @@ class R5Dataset(Dataset):
             )
             for file in (path, *videos.values()):
                 self.files[str(file.relative_to(root))] = digest(file)
-        for name in ("info.json", "sources.jsonl", "segments_r5.csv"):
+        for name in (
+            ("info.json", "sources.jsonl")
+            if external
+            else ("info.json", "sources.jsonl", "segments_r5.csv")
+        ):
             self.files[name] = digest(meta / name)
         check(len(self.signatures) == len(sources), "duplicate state/action sequences")
         self.index = np.concatenate(index)
@@ -188,7 +198,13 @@ def validate_pair(train, val, mode):
         "train/val leakage",
     )
     actual = [[len(d.pools.get(i, ())) for i in range(10)] for d in (train, val)]
-    if mode == "full20":
+    if mode == "stage4":
+        check(
+            actual
+            == [[18, 19, 20, 19, 0, 0, 0, 0, 0, 0], [2, 3, 3, 3, 0, 0, 0, 0, 0, 0]],
+            "Stage4 split mismatch",
+        )
+    elif mode == "full20":
         check(
             [x[0] for x in actual] == [18, 2] and not any(sum(x[1:]) for x in actual),
             "expected 18/2 FULL",

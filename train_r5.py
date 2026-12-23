@@ -1,4 +1,4 @@
-"""TRON2 R5: FULL-only pilot and independent ten-task baseline."""
+"""TRON2 R5: Stage4 and legacy split-directory experiments."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +7,7 @@ import fcntl
 import functools
 import json
 import os
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,7 +99,7 @@ def run(cfg, train, val, stats, tok, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["check", "train"])
-    parser.add_argument("--mode", choices=["full20", "mix"], required=True)
+    parser.add_argument("--mode", choices=["full20", "mix", "stage4"], required=True)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--batch", type=int, choices=[8, 16, 32, 64], default=64)
     parser.add_argument(
@@ -108,9 +109,25 @@ def main():
         default=100,
     )
     args = parser.parse_args()
-    train, val = [
-        R5Dataset(args.data / split, split, args.mode) for split in ("train", "val")
-    ]
+    if args.mode == "stage4":
+        import stage4
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = stage4.unpack(args.data, tmp)
+            selected = stage4.selection(args.data, root)
+            train, val = [
+                R5Dataset(root, split, args.mode, selection=selected)
+                for split in ("train", "val")
+            ]
+            execute(args, train, val)
+    else:
+        train, val = [
+            R5Dataset(args.data / split, split, args.mode) for split in ("train", "val")
+        ]
+        execute(args, train, val)
+
+
+def execute(args, train, val):
     validate_pair(train, val, args.mode)
     base, token = base_assets.paths()
     base_assets.verify(token, base_assets.LOCK["tokenizer"])
@@ -132,8 +149,6 @@ def main():
                 )
             print(ds.split, len(ds.records), "episodes; H50 starts", dict(ds.counts))
     prompts = {train.tasks[k]: train.prompts[k] for k in sorted(train.pools)}
-    if args.command == "check":
-        return
     output = Path(os.environ.get("R1_RUNS", "runs")).resolve()
     cfg = r1.config("A", 42, base, output, args.to)
     cfg = replace(
@@ -142,6 +157,19 @@ def main():
         batch_size=args.batch,
         model=replace(cfg.model, rtc_training_simulated_delay=None),
     )
+    extra = ()
+    if args.mode == "stage4":
+        import stage4
+
+        cfg = stage4.configure(cfg)
+        extra = ("stage4.py", "stage4.sh", "stage4.patch")
+        check(
+            train.counts == dict(FULL=24404, S1=5294, S2=14047, S3=10868)
+            and val.counts == dict(FULL=2358, S1=755, S2=1536, S3=1746),
+            "R5 window counts",
+        )
+    if args.command == "check":
+        return
     folder = output / cfg.name
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".lock").open("a") as lock:
@@ -164,6 +192,7 @@ def main():
                     "collection_r5.csv",
                     "prompts_r5.csv",
                     "run_r5.sh",
+                    *extra,
                 )
             },
         )

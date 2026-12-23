@@ -1,6 +1,10 @@
 # shared-code
 
-## R5 · 新数据独立训练
+## R5 当前交付 · 94 条 Stage4 双 LoRA
+
+**本轮只跑 Stage4，不单训 FULL20。** 按 [R5 SOP 开头的交接步骤](./R5_SOP.md) 准备环境和网盘四个文件，执行 `./stage4.sh train --data /data/R5_1223_94 --to 100`。无需解压、编辑 CSV 或准备 MCAP。原有 `run_r5.sh` 不是本批入口。
+
+### 历史分目录方案（不适用本批）
 
 先读 [采集、审核、训练和验收 SOP](./R5_SOP.md)。首批 20 条用 `full20`（18 训、2 验、仅 FULL），完整批用 `mix`（170/180 条、十任务）。两者分别从官方基座启动，使用 [R5 英文指令](./prompts_r5.csv) 和 [配额](./collection_r5.csv)，不使用下方旧版窗口和启动命令。
 
