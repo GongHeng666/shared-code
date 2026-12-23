@@ -4,6 +4,8 @@
 __pycache__/
 *.log
 *.csv
+!/prompts_r5.csv
+!/collection_r5.csv
 *.json*
 *.model
 *.npy

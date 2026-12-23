@@ -1,0 +1,11 @@
+task_id,task,prompt
+0,FULL,"Pick up the black seal with both grippers and bring it over the window frame. Place and release the right section, correct it if needed, then press it once and hold it down. Release the left section, correct it if needed, press it once and withdraw both arms."
+1,S1,"Grasp the black seal with both grippers and bring it over the window frame. Keep both ends grasped."
+2,S2,"Keep holding the left end. Place and release the right section of the seal onto the window frame. Reposition it if needed, then press it into the groove once and hold it down."
+3,S3,"Keep the right section pressed down. Release the left section of the seal, reposition it if needed, then press it into the groove once and withdraw both arms."
+4,S2.1,"Place the right section of the seal onto the window frame and open the right gripper as soon as the seal is supported. Keep holding the left end."
+5,S2.2,"Reposition the displaced right section of the seal over the groove while keeping the left end grasped."
+6,S2.3,"Press the right section of the seal into the groove once and hold it down. Keep holding the left end."
+7,S3.1,"Keep the right section pressed down and open the left gripper to release the left end of the seal."
+8,S3.2,"Reposition the displaced left section of the seal over the groove while keeping the right section pressed down."
+9,S3.3,"Keep the right section stable, press the left section of the seal into the groove once, then withdraw both arms."
